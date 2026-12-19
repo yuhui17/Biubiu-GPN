@@ -18,6 +18,9 @@ class MainForm : Form
     readonly PingChart chart = new PingChart();
     readonly Timer timer = new Timer();
     readonly Tunnel tunnel = new Tunnel();
+    readonly NotifyIcon tray = new NotifyIcon();
+    readonly MenuItem trayToggle = new MenuItem();
+    bool trayTipShown;
     Config config;
     string configError = "";
     DateTime configTime;
@@ -44,7 +47,7 @@ class MainForm : Form
         toggle.FlatStyle = FlatStyle.Flat;
         toggle.FlatAppearance.BorderSize = 0;
         toggle.ForeColor = Color.White;
-        toggle.Click += delegate { retries = 0; if (tunnel.Running) StopGpn(); else StartGpn(); };
+        toggle.Click += delegate { Toggle(); };
         hint.SetBounds(21, 78, 519, 40);
 
         string[] names = { "当前", "平均", "抖动", "最高", "丢包" };
@@ -88,13 +91,42 @@ class MainForm : Form
         Controls.AddRange(new Control[] { status, conns, toggle, hint, verdict, min5, min60, chart, edit, log });
         ActiveControl = toggle;
 
+        var open = new MenuItem("打开窗口", delegate { ShowWindow(); }) { DefaultItem = true };
+        trayToggle.Click += delegate { Toggle(); if (hint.ForeColor == Red) ShowWindow(); };
+        tray.ContextMenu = new ContextMenu(new[] { open, trayToggle, new MenuItem("-"), new MenuItem("退出", delegate { Close(); }) });
+        tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
+        tray.BalloonTipClicked += delegate { ShowWindow(); };
+        tray.Icon = new Icon(Icon, SystemInformation.SmallIconSize);
+        tray.Visible = true;
+
         FormClosing += delegate { timer.Stop(); tunnel.Stop(); };
+        FormClosed += delegate { tray.Visible = false; tray.Dispose(); };
         LoadConfig();
         timer.Interval = 1000;
         timer.Tick += delegate { Tick(); };
         Tick();
         timer.Start();
     }
+
+    // Minimizing hides the window; the tray icon stays and the tunnel keeps running.
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState != FormWindowState.Minimized || !Visible) return;
+        Hide();
+        if (trayTipShown) return;
+        trayTipShown = true;
+        tray.ShowBalloonTip(3000, "biubiu GPN 在后台运行", "点右下角的图标可以打开窗口。", ToolTipIcon.None);
+    }
+
+    public void ShowWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    void Toggle() { retries = 0; if (tunnel.Running) StopGpn(); else StartGpn(); }
 
     void Hint(string text, bool error) { hint.Text = text; hint.ForeColor = error ? Red : Gray; }
 
@@ -128,6 +160,7 @@ class MainForm : Form
         status.ForeColor = ready ? Green : Gray;
         toggle.Text = on ? "停止" : "启动";
         toggle.BackColor = on ? Red : Green;
+        trayToggle.Text = toggle.Text;
         return ready;
     }
 
@@ -147,6 +180,7 @@ class MainForm : Form
             tunnel.Forget();
             if (e.Contains("already exists") && retries < 3) { retries++; StartGpn(); return; }
             Hint("GPN 意外停止了。" + (e == "" ? "请点“查看日志”。" : e), true);
+            if (!Visible) tray.ShowBalloonTip(5000, "biubiu GPN 意外停止了", "游戏已经不走 GPN，点这里查看。", ToolTipIcon.Warning);
         }
         bool ready = ShowState();
         if (config == null) { conns.Text = ""; return; }
@@ -201,5 +235,6 @@ class MainForm : Form
         values[4].Text = s.Count > 0 ? s.LossPercent.ToString("0.#") + "%" : "–";
         verdict.Text = "到服务器的延迟（ms）：" + new[] { "测量中…", "● 稳定", "▲ 有些波动", "■ 不稳定" }[s.Level];
         chart.Invalidate();
+        tray.Text = "biubiu GPN：" + status.Text + (s.Current >= 0 ? "，" + s.Current + " ms" : "");
     }
 }

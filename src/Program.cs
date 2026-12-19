@@ -14,11 +14,18 @@ static class Program
         bool first;
         string id = "biubiu_gpn_" + AppDomain.CurrentDomain.BaseDirectory.ToLowerInvariant().GetHashCode();
         using (new Mutex(true, id, out first))
+        using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, id + "_show"))
         {
-            if (!first) { MessageBox.Show("biubiu GPN 已经打开了。", "biubiu GPN"); return; }
+            // Already open, maybe hidden in the tray: ask that one to show its window.
+            if (!first) { show.Set(); return; }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            var form = new MainForm();
+            ThreadPool.RegisterWaitForSingleObject(show, delegate
+            {
+                try { form.BeginInvoke((Action)form.ShowWindow); } catch (InvalidOperationException) { }
+            }, null, Timeout.Infinite, false);
+            Application.Run(form);
         }
     }
 }
