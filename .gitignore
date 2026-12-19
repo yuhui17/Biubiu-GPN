@@ -1,0 +1,7 @@
+config.ini
+config.ini.bak
+server.crt
+server.crt.bak
+gpn.log
+core/
+biubiu-gpn.exe
