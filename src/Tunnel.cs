@@ -7,10 +7,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
-// Starts and stops core\sing-box.exe.
+// Starts and stops sing-box.exe (see Core.cs).
 class Tunnel
 {
-    static readonly string Core = Path.Combine(Config.Dir, "core", "sing-box.exe");
     Process proc;
     public DateTime Started;
 
@@ -25,12 +24,12 @@ class Tunnel
 
     public void Start(Config c)
     {
-        if (!File.Exists(Core)) throw new Exception("缺少文件：core\\sing-box.exe");
+        string exe = Core.Prepare();
         if (File.Exists(Config.LogPath)) File.Delete(Config.LogPath);
         // sing-box inherits this flag; if it ignores Ctrl+C it can only be killed (see CtrlC below).
         SetConsoleCtrlHandler(IntPtr.Zero, false);
-        // The configuration goes through stdin, so the password is kept only in config.ini.
-        proc = Process.Start(new ProcessStartInfo(Core, "run -c stdin")
+        // The configuration goes through stdin, so the password is kept only in config.ini or config.dat.
+        proc = Process.Start(new ProcessStartInfo(exe, "run -c stdin")
         { WorkingDirectory = Config.Dir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true });
         ChildJob.Add(proc);
         Started = DateTime.Now;

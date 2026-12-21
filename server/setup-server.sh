@@ -2,12 +2,14 @@
 # biubiu GPN server: sing-box + Hysteria2 + BBR. Safe to run again.
 # Usage: bash setup-server.sh PORT NETWORK [NETWORK...]
 #   e.g. bash setup-server.sh 24443 45.58.9.0/24
+# Needs gpn-users.py in the same folder. People added with it are kept.
 set -euo pipefail
 VER=1.14.10
 SHA=b66bfef8f801b64e6c6a95f8967ee497d17b6be2f988e1a6ad00fe40cd6267e4
 [ $# -ge 2 ] || { echo "usage: $0 PORT NETWORK [NETWORK...]"; exit 1; }
 PORT=$1; shift
 [[ $PORT =~ ^[0-9]+$ ]] || { echo "bad port: $PORT"; exit 1; }
+NETLIST=("$@")
 NETS=""
 for n in "$@"; do
   [[ $n =~ ^[0-9.]+/[0-9]+$ ]] || { echo "bad network: $n"; exit 1; }
@@ -38,24 +40,9 @@ D=/etc/sing-box
 [ -f $D/gpn.crt ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
   -subj "/CN=gpn.local" -addext "subjectAltName=DNS:gpn.local" -keyout $D/gpn.key -out $D/gpn.crt 2>/dev/null
 
-(umask 077; cat > $D/config.json.new) <<C
-{
-  "log": {"level": "info", "timestamp": true},
-  "inbounds": [{
-    "type": "hysteria2", "tag": "in", "listen": "0.0.0.0", "listen_port": $PORT,
-    "users": [{"name": "me", "password": "$(cat $D/gpn.pass)"}],
-    "tls": {"enabled": true, "server_name": "gpn.local", "certificate_path": "$D/gpn.crt", "key_path": "$D/gpn.key"}
-  }],
-  "outbounds": [{"type": "direct", "tag": "direct"}],
-  "route": {
-    "rules": [
-      {"ip_cidr": [$NETS], "action": "route", "outbound": "direct"},
-      {"ip_cidr": ["0.0.0.0/0", "::/0"], "action": "reject"}
-    ],
-    "final": "direct"
-  }
-}
-C
+# gpn-users.py writes the whole configuration: the people, their switches, and the allowed networks.
+(umask 077; python3 "$(dirname "$0")/gpn-users.py" config "$PORT" "${NETLIST[@]}" > $D/config.json.new)
+rm -f $D/gpn.forgotten # from an older version
 sing-box check -c $D/config.json.new
 if cmp -s $D/config.json.new $D/config.json && systemctl is-active -q sing-box; then
   rm $D/config.json.new

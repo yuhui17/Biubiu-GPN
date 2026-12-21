@@ -5,3 +5,8 @@ server.crt.bak
 gpn.log
 core/
 biubiu-gpn.exe
+config.dat
+users/
+src/secret.key
+src/obj/
+biubiu-manager.exe

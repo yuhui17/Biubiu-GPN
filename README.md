@@ -28,6 +28,29 @@
 
 这里测的是**电脑到 VPS** 的延迟，游戏里的延迟还要加上 VPS 到游戏服务器那一段（洛杉矶 VPS 约 1.5ms）。
 
+看服务器负载：窗口里"服务器"那行是 VPS 的 CPU 和内存。CPU 是两次读取之间的平均值，刚打开时的第一个数字只测 2 秒。右边可以选多久读一次，默认 1 分钟，马上生效，不用重启 GPN；其他数值写在 `config.ini` 的 `load_seconds`（10 到 3600 秒）。变红表示 CPU 或内存到了 90%，或 sing-box 没有运行。
+
+想连续看，就双击 `server-status.bat`，每 2 秒更新一次。
+
+## 给别人用
+
+打开 `biubiu-manager.exe`：
+
+- 输入朋友的名字，点**加人并打包**，会生成 `users\名字.zip`，发给他就行。他要**先解压**，再打开 `biubiu-gpn.exe`。
+- 名单每分钟自动刷新，可以看谁在线。选中一个人可以**重新打包**、**停用**或**删除**。停用会让他马上断线、密码失效，但还留在名单里；删除会连名单和 `users\` 里的文件一起清掉。
+- 加人、停用和删除**不会影响其他在线的人**。只有 50 个备用账号用完、又有人在线时，加人才会先问你要不要重启。
+- **不要把 `biubiu-manager.exe` 发给别人**，里面有加密的钥匙。
+
+`pack-friend.bat`（只弹一个输入框）和 `new-user.bat`（菜单）是同样功能的脚本版：
+
+1. **加人**：输入名字，会在服务器加一个他专用的密码，并生成 `users\名字\`，里面有 `biubiu-gpn.exe` 和加密的 `config.dat`，另外打包成 `users\名字.zip`。再加一次同样的名字，密码不变，只重新生成文件。
+2. **查看名单和使用情况**：谁在线、最近一次连接、7 天内用了几天、几个来源 IP。"可能分享给别人了"表示他同时在两个地方使用，或 10 分钟内在两个 IP 之间来回，只能当参考。
+3. **停用某人**：他的 `config.dat` 马上失效，其他人不用换。
+
+- 对方的窗口没有"修改配置"和服务器负载。SSH 密钥、`config.ini`、`src\secret.key` **绝对不能**发给别人。
+- 加密只是让普通用户看不到。钥匙在 exe 里，懂技术的人解得开。
+- 换服务器后，新服务器上没有名单，要把每个人再加一次，重新发 `config.dat`，不用重发 exe。
+
 ## 换服务器
 
 1. 开一台 VPS：**Ubuntu 24.04、x86-64（amd64）、有 IPv4、能用 root 登录**，512MB 内存就够。机房离游戏服务器越近越好。
@@ -54,8 +77,14 @@
 | `server.crt` | 这台服务器的证书 | |
 | `config.example.ini` | 配置样本 | |
 | `new-server.bat` | 装新服务器，或更新网段 | |
-| `core\` | sing-box 1.14.10 官方 Windows 版 | |
-| `server\` | `setup-server.sh` 在 VPS 上运行，`new-server.ps1` 在电脑上运行 | |
+| `server-status.bat` | 连续显示服务器的 CPU 和内存，只读取 | |
+| `biubiu-manager.exe` | 管理朋友：加人并打包、看谁在用、停用 | **是** |
+| `pack-friend.bat` | 输入名字，直接打包给朋友 | |
+| `new-user.bat` | 加人、停用、看谁在用 | |
+| `users\` | 生成好、要发给别人的文件 | **是** |
+| `src\secret.key` | 加密 `config.dat` 的钥匙，要备份。丢了就要给所有人重发 exe 和 `config.dat` | **是** |
+| `core\` | sing-box 1.14.10 官方 Windows 版，编译时会放进 exe，运行时不需要 | |
+| `server\` | `setup-server.sh` 在 VPS 上运行，`new-server.ps1` 和 `server-status.ps1`、`users.ps1`、`make-config.ps1` 在电脑上运行，`gpn-users.py` 由 `users.ps1` 在 VPS 上调用 | |
 | `src\` | 源码，`build.bat` 编译 | |
 | `src\app.ico` | 程序图标，由 `icon-source.webp` 制作：64px 以上用整张图，48px 以下只用兔子脸。换图标就替换它再编译 | |
 | `gpn.log` | 最近一次运行的日志 | |
@@ -63,11 +92,12 @@
 
 ## 从 git 下载到新电脑
 
-git 里只有源码和脚本。密码、证书、日志、`core\` 和 exe 都不上传（见 `.gitignore`），所以下载后要：
+git 里只有源码和脚本。密码、证书、`src\secret.key`、日志、`core\` 和 exe 都不上传（见 `.gitignore`），所以下载后要：
 
 1. 下载 sing-box 放进 `core\`，版本和校验码见下面"从零重装"第 3 步。
-2. 运行 `src\build.bat`，生成 `biubiu-gpn.exe`。
-3. 运行 `new-server.bat`，输入服务器 IP，它会自动生成 `config.ini` 和 `server.crt`。
+2. 把备份的 `secret.key` 放进 `src\`。没有的话会生成新的，以前发出去的 `config.dat` 就不能配新 exe。
+3. 运行 `src\build.bat`，生成 `biubiu-gpn.exe` 和 `biubiu-manager.exe`。
+4. 运行 `new-server.bat`，输入服务器 IP，它会自动生成 `config.ini` 和 `server.crt`。
 
 ## 出问题时
 
@@ -78,6 +108,7 @@ git 里只有源码和脚本。密码、证书、日志、`core\` 和 exe 都不
 | 虚拟机没加速 | VMware 网卡要设成 NAT，不能是桥接 |
 | 日志有 `certificate ... not yet valid` | 电脑时间不对，同步 Windows 时间 |
 | 日志有 `authentication` 或证书错误 | `config.ini` 的密码或 `server.crt` 跟服务器不配，再运行一次 `new-server.bat` |
+| "服务器"那行写 SSH 连不上 | VPS 关机了，或 TCP 22 被挡住。只影响这一行，不影响加速 |
 | 日志有 `timeout` | VPS 关机了，或 UDP 24443 被防火墙挡住 |
 
 查看服务器状态：
@@ -109,6 +140,13 @@ ssh -i %USERPROFILE%\.ssh\gpn_ed25519 root@服务器IP "systemctl status sing-bo
 | 协议 | Hysteria2，UDP 24443 | 在两端接管 TCP，丢包后不会像普通 TCP 那样大幅降速。普通 WireGuard 只转发，没有这个作用 |
 | 加密 | 自签证书 `gpn.local`，客户端只信任 `server.crt` | 不需要域名 |
 | 服务器 | BBR；路由只放行 `networks`，其他拒绝 | 就算密码泄漏，也不能当公开代理用 |
+| 单个 exe | `pack.ps1` 把 `core\` 压缩进 exe，`Core.cs` 解压到 `C:\ProgramData\biubiu-gpn`，每次启动前核对 SHA-256 | 只发两个文件。文件夹只有管理员能改，因为 sing-box 以管理员运行 |
+| 加密配置 | `Vault.cs`，AES-256 加 HMAC。没有 `config.ini` 而有 `config.dat` 时使用 | 普通用户看不到服务器设置 |
+| 多人 | 名单在 VPS 的 `/etc/sing-box/gpn.users`，`me` 是自己，密码在 `gpn.pass`。整份 `config.json` 由 `gpn-users.py` 生成 | 名单不能叫 `.json`，sing-box 会读取那个文件夹里所有的 `.json` |
+| 加人、停用不重启 | 预先放 50 个备用账号，每个账号有自己的 `selector` 出口，用 `clash_api` 在 `direct` 和 `off` 之间切换 | sing-box 只在启动时读密码，重启会让所有人断线。用过的账号不会再分给别人 |
+| 管理程序 | `src\manager\`，跟主程序共用 `Config.cs`、`Vault.cs`、`Core.cs`，用 SSH 调用 `gpn-users.py` | 跟发给别人的 exe 分开，别人拿不到管理功能 |
+| 使用情况 | sing-box 日志（谁、何时、从哪个 IP）加 `clash_api`（现在的连接） | `clash_api` 只监听 `127.0.0.1:9090`，外面连不到 |
+| 服务器负载 | `ServerMonitor.cs` 用 `ssh.exe` 和 `gpn_ed25519` 保持一条 SSH 连接 | 服务器不用多装东西或多开端口。每次重新登录会让 1 核 VPS 的 CPU 跳高，所以不断开 |
 | 程序 | C# WinForms，用 Windows 自带的 .NET Framework `csc.exe` 编译 | 不用装任何开发工具。**只支持 C# 5**，不能用 `?.`、`$""` 等语法 |
 
 ## 步骤

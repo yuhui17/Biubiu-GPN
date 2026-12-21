@@ -50,7 +50,8 @@ if (-not $authorized) {
 
 Write-Host '安装服务器端 ...'
 & scp -q @opt (Join-Path $PSScriptRoot 'setup-server.sh') "${target}:/root/gpn-setup.sh"; Assert-Ok '上传脚本'
-& ssh @opt $target "sed -i 's/\r`$//' /root/gpn-setup.sh; bash /root/gpn-setup.sh $Port $($nets -join ' ')"; Assert-Ok '安装服务器端'
+& scp -q @opt (Join-Path $PSScriptRoot 'gpn-users.py') "${target}:/root/gpn-users.py"; Assert-Ok '上传脚本'
+& ssh @opt $target "sed -i 's/\r`$//' /root/gpn-setup.sh /root/gpn-users.py; bash /root/gpn-setup.sh $Port $($nets -join ' ')"; Assert-Ok '安装服务器端'
 
 # 全部取回并确认没问题，才改本机配置
 $pass = (& ssh @opt $target 'cat /etc/sing-box/gpn.pass' | Out-String).Trim(); Assert-Ok '读取连接密码'

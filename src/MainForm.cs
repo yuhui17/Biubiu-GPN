@@ -11,13 +11,15 @@ class MainForm : Form
     static readonly Color Green = Color.FromArgb(22, 135, 70), Red = Color.FromArgb(190, 45, 45),
         Ink = Color.FromArgb(0x19, 0x19, 0x19), Gray = Color.FromArgb(0x66, 0x66, 0x66);
 
-    readonly Label status = new Label(), conns = new Label(), hint = new Label(), verdict = new Label();
+    readonly Label status = new Label(), conns = new Label(), hint = new Label(), verdict = new Label(), server = new Label();
     readonly Label[] values = new Label[5];
     readonly Button toggle = new Button(), edit = new Button(), log = new Button();
     readonly RadioButton min5 = new RadioButton(), min60 = new RadioButton();
+    readonly ComboBox every = new ComboBox();
     readonly PingChart chart = new PingChart();
     readonly Timer timer = new Timer();
     readonly Tunnel tunnel = new Tunnel();
+    readonly ServerMonitor monitor = new ServerMonitor();
     readonly NotifyIcon tray = new NotifyIcon();
     readonly MenuItem trayToggle = new MenuItem();
     bool trayTipShown;
@@ -31,7 +33,7 @@ class MainForm : Form
         Font = new Font("Microsoft YaHei UI", 9f);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(560, 520);
+        ClientSize = new Size(560, 546);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -61,9 +63,13 @@ class MainForm : Form
             Controls.Add(values[i]);
         }
 
-        verdict.SetBounds(21, 190, 330, 22);
-        min5.SetBounds(376, 187, 78, 26);
-        min60.SetBounds(462, 187, 78, 26);
+        server.SetBounds(21, 184, 420, 22);
+        every.SetBounds(442, 180, 98, 26);
+        every.DropDownStyle = ComboBoxStyle.DropDownList;
+        every.SelectionChangeCommitted += delegate { SaveInterval(((Interval)every.SelectedItem).Seconds); };
+        verdict.SetBounds(21, 216, 330, 22);
+        min5.SetBounds(376, 213, 78, 26);
+        min60.SetBounds(462, 213, 78, 26);
         min5.Text = "5 分钟";
         min60.Text = "1 小时";
         foreach (RadioButton r in new[] { min5, min60 })
@@ -74,13 +80,13 @@ class MainForm : Form
         }
         min5.Checked = true;
         min5.CheckedChanged += delegate { chart.Minutes = min5.Checked ? 5 : 60; ShowStats(); };
-        chart.SetBounds(14, 220, 532, 246);
+        chart.SetBounds(14, 246, 532, 246);
 
-        edit.SetBounds(20, 476, 100, 30);
+        edit.SetBounds(20, 502, 100, 30);
         edit.Text = "修改配置";
         edit.FlatStyle = FlatStyle.System;
         edit.Click += delegate { if (File.Exists(Config.FilePath)) Process.Start("notepad.exe", "\"" + Config.FilePath + "\""); };
-        log.SetBounds(128, 476, 100, 30);
+        log.SetBounds(128, 502, 100, 30);
         log.Text = "查看日志";
         log.FlatStyle = FlatStyle.System;
         log.Click += delegate
@@ -88,7 +94,15 @@ class MainForm : Form
             if (File.Exists(Config.LogPath)) Process.Start("notepad.exe", "\"" + Config.LogPath + "\"");
             else Hint("还没有日志，先启动一次。", false);
         };
-        Controls.AddRange(new Control[] { status, conns, toggle, hint, verdict, min5, min60, chart, edit, log });
+        if (Config.Sealed)
+        {
+            // Someone else's copy: no settings to edit, and no SSH key to read the server's load with.
+            edit.Visible = server.Visible = every.Visible = false;
+            log.Left = edit.Left;
+            verdict.Top -= 26; min5.Top -= 26; min60.Top -= 26;
+            chart.SetBounds(chart.Left, chart.Top - 26, chart.Width, chart.Height + 26);
+        }
+        Controls.AddRange(new Control[] { status, conns, toggle, hint, server, every, verdict, min5, min60, chart, edit, log });
         ActiveControl = toggle;
 
         var open = new MenuItem("打开窗口", delegate { ShowWindow(); }) { DefaultItem = true };
@@ -99,7 +113,7 @@ class MainForm : Form
         tray.Icon = new Icon(Icon, SystemInformation.SmallIconSize);
         tray.Visible = true;
 
-        FormClosing += delegate { timer.Stop(); tunnel.Stop(); };
+        FormClosing += delegate { timer.Stop(); monitor.Stop(); tunnel.Stop(); };
         FormClosed += delegate { tray.Visible = false; tray.Dispose(); };
         LoadConfig();
         timer.Interval = 1000;
@@ -137,6 +151,8 @@ class MainForm : Form
         try { config = Config.Load(); configError = ""; }
         catch (Exception e) { config = null; configError = e.Message; }
         if (config == null || config.Address != before) chart.Samples.Clear();
+        monitor.Watch(config == null || Config.Sealed ? null : config.Address, config == null ? 60 : config.LoadSeconds);
+        ShowInterval();
         Text = "biubiu GPN" + (config == null ? "" : " · " + config.Name);
         Hint(configError, configError != "");
     }
@@ -168,6 +184,7 @@ class MainForm : Form
     {
         SendPing();
         ShowStats();
+        ShowServer();
         if (ticks++ % 2 != 0) return;
 
         // Pick up edits to config.ini by itself; a running tunnel keeps its old settings until restarted.
@@ -221,6 +238,45 @@ class MainForm : Form
         };
         try { p.SendAsync(config.Address, 1500, null); }
         catch (Exception) { sample.Ms = Sample.Lost; p.Dispose(); }
+    }
+
+    class Interval
+    {
+        public int Seconds;
+        public override string ToString() { return "每 " + (Seconds % 60 == 0 ? Seconds / 60 + " 分钟" : Seconds + " 秒"); }
+    }
+
+    // The usual choices, plus whatever config.ini says.
+    void ShowInterval()
+    {
+        every.Enabled = config != null;
+        every.Items.Clear();
+        if (config == null) return;
+        foreach (int s in new[] { 10, 30, 60, 300, 600, config.LoadSeconds }.Distinct().OrderBy(x => x))
+        {
+            every.Items.Add(new Interval { Seconds = s });
+            if (s == config.LoadSeconds) every.SelectedIndex = every.Items.Count - 1;
+        }
+    }
+
+    // Takes effect at once. It has nothing to do with the tunnel, so it must not ask for a restart.
+    void SaveInterval(int seconds)
+    {
+        if (config == null || seconds == config.LoadSeconds) return;
+        bool edited = File.GetLastWriteTimeUtc(Config.FilePath) != configTime;
+        config.LoadSeconds = seconds;
+        monitor.Watch(config.Address, seconds);
+        try { Config.Save("load_seconds", seconds.ToString()); }
+        catch (Exception e) { Hint("间隔没有保存：" + e.Message, true); return; }
+        if (!edited) configTime = File.GetLastWriteTimeUtc(Config.FilePath);
+    }
+
+    void ShowServer()
+    {
+        bool warn;
+        monitor.Tick();
+        server.Text = monitor.Describe(out warn);
+        server.ForeColor = warn ? Red : Ink;
     }
 
     void ShowStats()
