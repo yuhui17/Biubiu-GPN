@@ -3,6 +3,7 @@ config.ini.bak
 server.crt
 server.crt.bak
 gpn.log
+gpn-crash.log
 core/
 biubiu-gpn.exe
 config.dat

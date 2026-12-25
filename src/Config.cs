@@ -16,6 +16,8 @@ class Config
     public static readonly string FilePath = Sealed ? Dat : Ini;
     public static readonly string LogPath = Path.Combine(Dir, "gpn.log");
 
+    public const string ProbeTarget = "198.51.100.1"; // see TunnelProbe.cs
+
     public string Name, Address, Password, CertPem, TunName, TunAddress;
     public int Port, LoadSeconds;
     public List<string> Networks;
@@ -125,8 +127,8 @@ class Config
         return b.Append('"').ToString();
     }
 
-    // The sing-box configuration. Only Networks enter the tunnel; DNS is left alone.
-    public string ToSingBoxJson()
+    // The sing-box configuration. Only Networks enter the tunnel; DNS is left alone. probePort: see TunnelProbe.cs.
+    public string ToSingBoxJson(int probePort)
     {
         string nets = "[" + string.Join(", ", Networks.Select(Q)) + "]";
         return @"{
@@ -134,7 +136,7 @@ class Config
   ""inbounds"": [{
     ""type"": ""tun"", ""tag"": ""tun"", ""interface_name"": " + Q(TunName) + @", ""address"": [" + Q(TunAddress) + @"], ""mtu"": 1400,
     ""auto_route"": true, ""dns_mode"": ""disabled"", ""strict_route"": false, ""route_address"": " + nets + @", ""stack"": ""mixed""
-  }],
+  }, {""type"": ""socks"", ""tag"": ""probe"", ""listen"": ""127.0.0.1"", ""listen_port"": " + probePort + @"}],
   ""outbounds"": [
     {""type"": ""hysteria2"", ""tag"": ""gpn"", ""server"": " + Q(Address) + @", ""server_port"": " + Port + @", ""password"": " + Q(Password) + @",
      ""tls"": {""enabled"": true, ""server_name"": ""gpn.local"", ""certificate"": " + Q(CertPem) + @"}},
@@ -142,7 +144,9 @@ class Config
   ],
   ""route"": {
     ""auto_detect_interface"": true,
-    ""rules"": [{""ip_cidr"": " + nets + @", ""action"": ""route"", ""outbound"": ""gpn""}],
+    ""rules"": [{""inbound"": [""probe""], ""ip_cidr"": [""" + ProbeTarget + @"/32""], ""action"": ""route"", ""outbound"": ""gpn""},
+      {""inbound"": [""probe""], ""action"": ""reject""},
+      {""ip_cidr"": " + nets + @", ""action"": ""route"", ""outbound"": ""gpn""}],
     ""final"": ""direct""
   }
 }";

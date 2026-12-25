@@ -27,6 +27,11 @@ class MainForm : Form
     string configError = "";
     DateTime configTime;
     int retries, ticks;
+    // Restarting after sing-box stopped by itself: at most 3 times, counted anew after 10 good minutes.
+    const int MaxCrashes = 3;
+    int crashes;
+    bool wasReady, warnedDead;
+    DateTime restartBy = DateTime.MinValue; // set while waiting for the old network adapter to disappear
 
     public MainForm()
     {
@@ -43,7 +48,7 @@ class MainForm : Form
 
         status.SetBounds(20, 14, 320, 34);
         status.Font = new Font(Font.FontFamily, 16f, FontStyle.Bold);
-        conns.SetBounds(21, 50, 320, 22);
+        conns.SetBounds(21, 50, 356, 22);
         toggle.SetBounds(380, 18, 160, 48);
         toggle.Font = new Font(Font.FontFamily, 12f, FontStyle.Bold);
         toggle.FlatStyle = FlatStyle.Flat;
@@ -140,7 +145,15 @@ class MainForm : Form
         Activate();
     }
 
-    void Toggle() { retries = 0; if (tunnel.Running) StopGpn(); else StartGpn(); }
+    bool Restarting { get { return restartBy != DateTime.MinValue; } }
+
+    void Toggle()
+    {
+        bool stop = tunnel.Running || Restarting;
+        retries = crashes = 0;
+        restartBy = DateTime.MinValue;
+        if (stop) StopGpn(); else StartGpn();
+    }
 
     void Hint(string text, bool error) { hint.Text = text; hint.ForeColor = error ? Red : Gray; }
 
@@ -151,7 +164,7 @@ class MainForm : Form
         try { config = Config.Load(); configError = ""; }
         catch (Exception e) { config = null; configError = e.Message; }
         if (config == null || config.Address != before) chart.Samples.Clear();
-        monitor.Watch(config == null || Config.Sealed ? null : config.Address, config == null ? 60 : config.LoadSeconds);
+        monitor.Watch(Config.Sealed ? null : config);
         ShowInterval();
         Text = "biubiu GPN" + (config == null ? "" : " · " + config.Name);
         Hint(configError, configError != "");
@@ -159,6 +172,7 @@ class MainForm : Form
 
     void StartGpn()
     {
+        wasReady = warnedDead = false;
         LoadConfig();
         if (config == null) return;
         if (Tunnel.IsUp(config.TunIp)) { Hint("另一个 GPN 正在运行，请先把它关掉。", true); return; }
@@ -172,10 +186,12 @@ class MainForm : Form
     bool ShowState()
     {
         bool on = tunnel.Running, ready = on && Tunnel.IsUp(config.TunIp);
-        status.Text = !on ? "未启动" : ready ? "运行中" : "正在启动…";
-        status.ForeColor = ready ? Green : Gray;
-        toggle.Text = on ? "停止" : "启动";
-        toggle.BackColor = on ? Red : Green;
+        TunnelProbe.Result server = tunnel.Probe.State;
+        bool dead = ready && server == TunnelProbe.Result.Failed, good = ready && server == TunnelProbe.Result.Ok;
+        status.Text = Restarting ? "正在重新启动…" : !on ? "未启动" : !ready ? "正在启动…" : dead ? "连不上服务器" : good ? "运行中" : "正在连接服务器…";
+        status.ForeColor = good ? Green : dead ? Red : Gray;
+        toggle.Text = on || Restarting ? "停止" : "启动";
+        toggle.BackColor = on || Restarting ? Red : Green;
         trayToggle.Text = toggle.Text;
         return ready;
     }
@@ -193,24 +209,58 @@ class MainForm : Form
 
         if (tunnel.HasProcess && !tunnel.Running)
         {
-            string e = Tunnel.LastError();
+            string e = tunnel.ExitError();
+            bool longRun = wasReady && (DateTime.Now - tunnel.Started).TotalMinutes > 10;
             tunnel.Forget();
-            if (e.Contains("already exists") && retries < 3) { retries++; StartGpn(); return; }
+            // The adapter of the last run is still there, or another program just took the probe's port.
+            if ((e.Contains("already exists") || e.Contains("bind:")) && retries < 3) { retries++; StartGpn(); return; }
+            if (longRun) crashes = 0;
+            if ((wasReady || crashes > 0) && crashes < MaxCrashes)
+            {
+                if (wasReady) { Tunnel.KeepLog(); retries = 0; }
+                crashes++;
+                restartBy = DateTime.Now.AddSeconds(20);
+                Hint("GPN 意外停止了，正在自动重新启动…", true);
+                if (!Visible) tray.ShowBalloonTip(5000, "biubiu GPN 正在重新启动", "刚才意外停止了。游戏断线的话，等恢复后再登录。", ToolTipIcon.Warning);
+                ShowState();
+                return;
+            }
             Hint("GPN 意外停止了。" + (e == "" ? "请点“查看日志”。" : e), true);
             if (!Visible) tray.ShowBalloonTip(5000, "biubiu GPN 意外停止了", "游戏已经不走 GPN，点这里查看。", ToolTipIcon.Warning);
         }
-        bool ready = ShowState();
+        if (Restarting)
+        {
+            if (config != null && Tunnel.IsUp(config.TunIp) && DateTime.Now < restartBy) { ShowState(); return; }
+            restartBy = DateTime.MinValue;
+            StartGpn();
+            return;
+        }
+        if (tunnel.Running && Tunnel.IsUp(config.TunIp))
+        {
+            wasReady = true;
+            tunnel.Probe.Tick(PingsLost());
+        }
+        bool ready = ShowState(), dead = ready && tunnel.Probe.State == TunnelProbe.Result.Failed;
+        if (!dead) warnedDead = false;
+        else if (!warnedDead)
+        {
+            warnedDead = true;
+            if (!Visible) tray.ShowBalloonTip(5000, "biubiu GPN 连不上服务器", DeadReason(), ToolTipIcon.Warning);
+        }
         if (config == null) { conns.Text = ""; return; }
 
         var game = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpConnections()
             .Where(c => c.State == TcpState.Established && config.IsGame(c.RemoteEndPoint.Address)).ToList();
         int via = game.Count(c => c.LocalEndPoint.Address.ToString() == config.TunIp), other = game.Count - via;
-        conns.Text = "游戏连接：" + via + " 条走 GPN，" + other + " 条没走";
+        conns.Text = "游戏连接：" + via + " 条走 GPN，" + other + " 条没走" +
+            (monitor.GameMs >= 0 ? " · 服务器到游戏 " + monitor.GameMs.ToString("0.0") + " ms" : "");
         bool mud = Process.GetProcessesByName("mudfish").Length > 0;
 
-        if (ready)
+        if (dead) Hint(DeadReason(), true);
+        else if (ready)
             Hint(edited ? "配置已修改，停止再启动后生效。"
                : other > 0 ? "有游戏连接没走 GPN，请重新登录游戏。"
+               : crashes > 0 && (DateTime.Now - tunnel.Started).TotalMinutes < 10 ? "刚才意外停止过，已自动重新启动。游戏断线的话请重新登录。"
                : mud ? "Mudfish 也开着，建议关掉再对比。"
                : "只有游戏走 GPN，其他网络不受影响。", false);
         else if (tunnel.Running)
@@ -221,6 +271,22 @@ class MainForm : Form
         else if (hint.ForeColor != Red)
             Hint((via > 0 ? "另一个 GPN 正在运行，要用这个请先关掉它。" : other > 0 ? "游戏正在运行，点启动会让它断线。" : "")
                + (mud ? "Mudfish 正在运行，建议先关掉。" : ""), false);
+    }
+
+    bool PingsLost()
+    {
+        var last = chart.Samples.Where(x => x.Ms != Sample.Pending).Reverse().Take(3).ToList();
+        return last.Count == 3 && last.All(x => x.Ms == Sample.Lost);
+    }
+
+    string DeadReason()
+    {
+        string e = tunnel.Probe.Error, fix = Config.Sealed ? "请重新拿一份 config.dat。" : "请再运行一次 new-server.bat。";
+        if (e.Contains("authentication failed")) return "服务器不接受这个密码，" + fix;
+        if (e.Contains("not yet valid") || e.Contains("expired")) return "证书的日期不对，请先同步 Windows 时间。";
+        if (e.Contains("certificate") || e.Contains("x509")) return "证书跟服务器不配，" + fix;
+        return PingsLost() ? "服务器没有回应。可能关机了，或你的网络断了。会一直自动重试。"
+            : "ping 得到服务器，但 GPN 连不上。可能 sing-box 停了，或 UDP 被挡住。会一直自动重试。";
     }
 
     void SendPing()
@@ -265,7 +331,7 @@ class MainForm : Form
         if (config == null || seconds == config.LoadSeconds) return;
         bool edited = File.GetLastWriteTimeUtc(Config.FilePath) != configTime;
         config.LoadSeconds = seconds;
-        monitor.Watch(config.Address, seconds);
+        monitor.Watch(config);
         try { Config.Save("load_seconds", seconds.ToString()); }
         catch (Exception e) { Hint("间隔没有保存：" + e.Message, true); return; }
         if (!edited) configTime = File.GetLastWriteTimeUtc(Config.FilePath);

@@ -2,14 +2,18 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 // Reads the server's CPU and memory use over one SSH connection that stays open. It changes nothing on the server.
 class ServerMonitor
 {
-    class Load { public DateTime Time; public double Cpu, UsedMb, TotalMb; public bool SingBox, First; }
+    class Load { public DateTime Time; public double Cpu, UsedMb, TotalMb, GameMs; public bool SingBox, First; }
 
-    // Prints "LOAD cpu% usedMB totalMB sing-box" after 3 seconds and then once per interval; cpu% is the average since the last line.
+    // Prints "LOAD cpu% usedMB totalMB sing-box gameMs" after 3 seconds and then once per interval; cpu% is the average since the last line.
+    // gameMs is the delay between the server and the game, which Linux already measures on the game's own connections, so nothing
+    // extra is sent. The plain "rtt" includes up to 40 ms of the game server's delayed replies, so the lowest of the last
+    // 5 minutes (minrtt) is used, averaged over the connections that sent something in that time; -1 = none did.
     // The first second is skipped: logging in uses CPU by itself.
     // "read -t" is a sleep that ends at once when the connection closes, so nothing stays behind on the server.
     const string Script = @"export LC_ALL=C
@@ -22,12 +26,14 @@ while pause $n; do
   n=__SECONDS__
   read -r t2 d2 <<< ""$(cpu)""
   systemctl is-active -q sing-box && s=1 || s=0
-  awk -v t=$((t2-t1)) -v d=$((d2-d1)) -v s=$s '/^MemTotal/{m=$2} /^MemAvailable/{a=$2}
-    END{printf(""LOAD %.1f %.0f %.0f %d\n"", (t>0 ? (t-d)*100/t : 0), (m-a)/1024, m/1024, s)}' /proc/meminfo || exit
+  g=$(ss -tinH state established '( __NETS__ )' 2>/dev/null | awk '{m=l=""""; for(i=1;i<=NF;i++){if($i~/^minrtt:/)m=substr($i,8); if($i~/^lastsnd:/)l=substr($i,9)}
+    if(m!="""" && l<300000){s+=m; c++}} END{printf(""%.1f"", c ? s/c : -1)}')
+  awk -v g=""${g:--1}"" -v t=$((t2-t1)) -v d=$((d2-d1)) -v s=$s '/^MemTotal/{m=$2} /^MemAvailable/{a=$2}
+    END{printf(""LOAD %.1f %.0f %.0f %d %s\n"", (t>0 ? (t-d)*100/t : 0), (m-a)/1024, m/1024, s, g)}' /proc/meminfo || exit
   t1=$t2; d1=$d2
 done";
 
-    string address, status = "";
+    string address, nets, status = "";
     int seconds = 60;
     Process proc;
     StringBuilder errors;
@@ -36,9 +42,11 @@ done";
     DateTime next;
 
     // Also called when config.ini was edited or GPN is started, which is a good moment to try again.
-    public void Watch(string newAddress, int newSeconds)
+    public void Watch(Config c)
     {
-        if (newAddress != address || newSeconds != seconds) { Stop(); address = newAddress; seconds = newSeconds; }
+        string newAddress = c == null ? null : c.Address, newNets = c == null ? "" : string.Join(" or ", c.Networks.Select(n => "dst " + n));
+        int newSeconds = c == null ? 60 : c.LoadSeconds;
+        if (newAddress != address || newSeconds != seconds || newNets != nets) { Stop(); address = newAddress; seconds = newSeconds; nets = newNets; }
         if (proc != null) return;
         blocked = false;
         next = DateTime.MinValue;
@@ -79,7 +87,7 @@ done";
         if (!File.Exists(key)) { status = "找不到 SSH 密钥，请运行 new-server.bat"; blocked = true; return; }
 
         // base64 keeps quotes and line ends intact on the way to the server
-        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(Script.Replace("\r", "").Replace("__SECONDS__", seconds.ToString())));
+        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(Script.Replace("\r", "").Replace("__SECONDS__", seconds.ToString()).Replace("__NETS__", nets)));
         var p = new Process();
         p.StartInfo = new ProcessStartInfo(ssh, "-T -i \"" + key + "\" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20" +
             " -o ServerAliveCountMax=2 -o StrictHostKeyChecking=accept-new \"root@" + address + "\" \"bash -c \\\"$(echo " + b64 + " | base64 -d)\\\"\"")
@@ -98,9 +106,9 @@ done";
     void Read(string line)
     {
         string[] f = (line ?? "").Split(' ');
-        double cpu, used, total;
-        if (f.Length != 5 || f[0] != "LOAD" || !Number(f[1], out cpu) || !Number(f[2], out used) || !Number(f[3], out total) || total <= 0) return;
-        load = new Load { Time = DateTime.Now, Cpu = cpu, UsedMb = used, TotalMb = total, SingBox = f[4] == "1", First = load == null };
+        double cpu, used, total, game;
+        if (f.Length != 6 || f[0] != "LOAD" || !Number(f[1], out cpu) || !Number(f[2], out used) || !Number(f[3], out total) || total <= 0 || !Number(f[5], out game)) return;
+        load = new Load { Time = DateTime.Now, Cpu = cpu, UsedMb = used, TotalMb = total, GameMs = game, SingBox = f[4] == "1", First = load == null };
     }
 
     static bool Number(string s, out double v) { return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v); }
@@ -113,6 +121,12 @@ done";
         if (p == null) return;
         try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
         p.Dispose();
+    }
+
+    // Delay from the server to the game in ms, or -1 if unknown.
+    public double GameMs
+    {
+        get { Load l = load; return l == null || (DateTime.Now - l.Time).TotalSeconds > seconds + 15 ? -1 : l.GameMs; }
     }
 
     // What to show. warn: memory nearly full, CPU busy for a whole interval (the first reading is too short to tell), or sing-box not running.

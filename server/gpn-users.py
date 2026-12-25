@@ -13,6 +13,7 @@ D = "/etc/sing-box/"
 LIST, CONFIG = D + "gpn.users", D + "config.json"  # the list must not be *.json: sing-box loads every .json file here
 API = "http://127.0.0.1:9090"  # sing-box's control page, reachable only from the server itself
 DAYS, SPARE, LOW = 7, 50, 10
+PROBE = "198.51.100.1"  # the program connects here once a minute to see if the server answers; it is rejected and is not playing
 
 
 def read(path):
@@ -145,7 +146,7 @@ def remove(name, forget):
 
 
 def usage(offset):
-    line = re.compile(r"^(\d+\.\d+) .*?\[(\d+) [^\]]*\] inbound/hysteria2\[in\]: (?:inbound (?:packet )?connection from (\S+):(\d+)|\[([^\]]+)\] inbound (?:packet )?connection to )")
+    line = re.compile(r"^(\d+\.\d+) .*?\[(\d+) [^\]]*\] inbound/hysteria2\[in\]: (?:inbound (?:packet )?connection from (\S+):(\d+)|\[([^\]]+)\] inbound (?:packet )?connection to (?!" + re.escape(PROBE) + ":))")
     color = re.compile(r"\x1b\[[0-9;]*m")
     accounts = load()
     names = {"me": "me"}

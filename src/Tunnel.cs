@@ -11,7 +11,9 @@ using System.Text.RegularExpressions;
 class Tunnel
 {
     Process proc;
+    static volatile string fatal; // why sing-box could not start: it prints that, but does not write it to the log
     public DateTime Started;
+    public readonly TunnelProbe Probe = new TunnelProbe();
 
     public bool HasProcess { get { return proc != null; } }
     public bool Running { get { return proc != null && !proc.HasExited; } }
@@ -25,37 +27,58 @@ class Tunnel
     public void Start(Config c)
     {
         string exe = Core.Prepare();
+        int port = TunnelProbe.FreePort();
         if (File.Exists(Config.LogPath)) File.Delete(Config.LogPath);
         // sing-box inherits this flag; if it ignores Ctrl+C it can only be killed (see CtrlC below).
         SetConsoleCtrlHandler(IntPtr.Zero, false);
         // The configuration goes through stdin, so the password is kept only in config.ini or config.dat.
         proc = Process.Start(new ProcessStartInfo(exe, "run -c stdin")
-        { WorkingDirectory = Config.Dir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true });
+        { WorkingDirectory = Config.Dir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true });
+        fatal = null;
+        proc.ErrorDataReceived += (s, e) => { if (e.Data != null && e.Data.Contains("FATAL")) fatal = Clean(e.Data); };
+        proc.BeginErrorReadLine();
         ChildJob.Add(proc);
         Started = DateTime.Now;
-        byte[] json = new UTF8Encoding(false).GetBytes(c.ToSingBoxJson());
+        byte[] json = new UTF8Encoding(false).GetBytes(c.ToSingBoxJson(port));
         proc.StandardInput.BaseStream.Write(json, 0, json.Length);
         proc.StandardInput.BaseStream.Flush();
         proc.StandardInput.Close();
+        Probe.Start(port);
     }
 
-    public void Forget() { proc = null; }
+    public void Forget() { proc = null; Probe.Stop(); }
+
+    // The next start deletes the log, so keep the one that shows why it stopped.
+    public static void KeepLog()
+    {
+        try { File.Copy(Config.LogPath, Path.Combine(Config.Dir, "gpn-crash.log"), true); } catch (Exception) { }
+    }
 
     public void Stop()
     {
         try { if (Running) CtrlC(proc); } catch (Exception) { }
-        proc = null;
+        Forget();
+    }
+
+    static string Clean(string line) { return Regex.Replace(line, "\x1b\\[[0-9;]*m", "").Trim(); }
+
+    // Only after it stopped.
+    public string ExitError()
+    {
+        proc.WaitForExit(); // the rest of what it printed
+        return LastError();
     }
 
     public static string LastError()
     {
+        if (fatal != null) return fatal;
         try
         {
             using (var s = new FileStream(Config.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 if (s.Length > 8192) s.Seek(-8192, SeekOrigin.End);
                 string l = new StreamReader(s).ReadToEnd().Split('\n').LastOrDefault(x => x.Contains("ERROR") || x.Contains("FATAL"));
-                return l == null ? "" : Regex.Replace(l, "\x1b\\[[0-9;]*m", "").Trim();
+                return l == null ? "" : Clean(l);
             }
         }
         catch (Exception) { return ""; }
