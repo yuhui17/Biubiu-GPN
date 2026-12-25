@@ -139,7 +139,7 @@ ssh -i %USERPROFILE%\.ssh\gpn_ed25519 root@服务器IP "systemctl status sing-bo
 | 分流 | 按目标 IP，用 sing-box TUN 的 `route_address` | 按进程分流看不到虚拟机里的游戏。VMware NAT 的流量由主机的 `vmnat.exe` 发出，会跟随主机路由 |
 | 协议 | Hysteria2，UDP 24443 | 在两端接管 TCP，丢包后不会像普通 TCP 那样大幅降速。普通 WireGuard 只转发，没有这个作用 |
 | 加密 | 自签证书 `gpn.local`，客户端只信任 `server.crt` | 不需要域名 |
-| 服务器 | BBR；路由只放行 `networks`，其他拒绝 | 就算密码泄漏，也不能当公开代理用 |
+| 服务器 | BBR；路由只放行 `networks`，其他拒绝。`final` 必须是 `off`，因为 `ip_cidr` 规则挡不住用域名的连接 | 就算密码泄漏，也不能当公开代理用 |
 | 单个 exe | `pack.ps1` 把 `core\` 压缩进 exe，`Core.cs` 解压到 `C:\ProgramData\biubiu-gpn`，每次启动前核对 SHA-256 | 只发两个文件。文件夹只有管理员能改，因为 sing-box 以管理员运行 |
 | 加密配置 | `Vault.cs`，AES-256 加 HMAC。没有 `config.ini` 而有 `config.dat` 时使用 | 普通用户看不到服务器设置 |
 | 多人 | 名单在 VPS 的 `/etc/sing-box/gpn.users`，`me` 是自己，密码在 `gpn.pass`。整份 `config.json` 由 `gpn-users.py` 生成 | 名单不能叫 `.json`，sing-box 会读取那个文件夹里所有的 `.json` |

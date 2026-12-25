@@ -67,7 +67,7 @@ def render(accounts, port, networks):
               "interrupt_exist_connections": True} for a in accounts],
         "route": {
             "rules": [rule("me", "direct")] + [rule(a["id"], "s-" + a["id"]) for a in accounts] + [{"ip_cidr": ["0.0.0.0/0", "::/0"], "action": "reject"}],
-            "final": "direct",
+            "final": "off",  # not "direct": the rules above only match IP addresses, so a connection by domain name ends up here
         },
         "experimental": {"clash_api": {"external_controller": API[7:]}},
     }, indent=1) + "\n"
